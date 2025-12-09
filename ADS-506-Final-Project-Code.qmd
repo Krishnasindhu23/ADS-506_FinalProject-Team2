@@ -1,0 +1,252 @@
+---
+title: "Final Project Code"
+format: pdf
+editor: visual
+---
+
+## Quarto
+
+Quarto enables you to weave together content and executable code into a finished document. To learn more about Quarto see <https://quarto.org>.
+
+## Running Code
+
+When you click the **Render** button a document will be generated that includes both content and the output of embedded code. You can embed code like this:
+
+```{r}
+# Required libraries
+library(tidyverse)
+library(lubridate)
+library(zoo)
+library(ggplot2)
+library(tseries)
+library(corrplot)
+
+# 1) Load data (adjust path if needed)
+df <- read_csv("GlobalLandTemperaturesByCountry.csv")
+
+# 2) Inspect
+glimpse(df)
+# show column names to confirm
+print(names(df))
+# Basic summary
+summary(df)
+
+# 3) Parse dates
+df <- df %>% mutate(dt = as.Date(dt))
+
+# 4) Quick missing-value check
+missing_summary <- colSums(is.na(df))
+print(missing_summary)
+
+# 5) Option A: analyze one country (example: "India")
+country_name <- "India"  # change as needed
+df_country <- df %>% filter(Country == country_name) %>% arrange(dt)
+
+# 5b) Option B: compute a 'global monthly mean' by averaging across all countries per date
+# NOTE: This is a simple unweighted mean across countries for each month.
+df_global <- df %>%
+  group_by(dt) %>%
+  summarize(GlobalMean = mean(AverageTemperature, na.rm = TRUE),
+            Count = sum(!is.na(AverageTemperature))) %>%
+  arrange(dt)
+
+# 6) Interpolate short gaps in the series (global)
+df_global <- df_global %>%
+  mutate(GlobalMean_interp = na.approx(GlobalMean, na.rm = FALSE))
+
+# 7) Rolling smooth (10-year rolling window = 120 months)
+df_global <- df_global %>%
+  mutate(RollingMean_10yr = rollmean(GlobalMean_interp, k = 120, fill = NA, align = "center"))
+
+# 8) Plot: raw global mean (Slide 6)
+p1 <- ggplot(df_global, aes(x = dt, y = GlobalMean_interp)) +
+  geom_line(color="grey60", alpha = 0.4) +
+  labs(
+    title = "📉 Raw Temperature Variability Over Time",
+    subtitle = "Monthly fluctuation is high — long-term warming is not easily visible",
+    x = "Year", y = "Temperature (°C)"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face="bold"),
+    plot.subtitle = element_text(size=10, colour="grey30")
+  )
+print(p1)
+
+ggsave("global_mean_variability_slide6.png", p1, width = 10, height = 4)
+
+
+# 9) Plot: rolling mean (Slide 7)
+breakpoint <- as.Date("1970-01-01")
+
+p2 <- ggplot(df_global, aes(x = dt)) +
+  geom_line(aes(y = RollingMean_10yr), color = "red", size = 1.1, na.rm = TRUE) +
+  geom_vline(xintercept = breakpoint, linetype="dashed", color="black") +
+  annotate("text", x = as.Date("1980-01-01"), 
+           y = max(df_global$RollingMean_10yr, na.rm=TRUE) - 1,
+           label="Acceleration after ~1970", color="red", fontface="bold", size = 3.0) +
+  labs(
+    title = "Rising Global Temperature\nStrong Post-1970 Acceleration",
+  subtitle = "10-year rolling mean reveals long-term warming trend",
+    x = "Year", y = "Temperature (°C)"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(plot.title = element_text(face="bold"))
+print(p2)
+
+ggsave("rolling_mean_acceleration_slide7.png", p2, width = 10, height = 4)
+
+
+# 9) Histogram & density
+p3 <- ggplot(df_global, aes(x = GlobalMean_interp)) +
+  geom_histogram(bins = 30) +
+  labs(title = "Histogram of Global Mean Temperatures (interpolated)")
+print(p3)
+ggsave("hist_global_mean.png", p3, width = 6, height = 4)
+
+# 10) Boxplot by century (global)
+df_global <- df_global %>% mutate(Year = year(dt),
+                                  Century = case_when(
+                                    Year < 1800 ~ "Before 1800",
+                                    Year < 1900 ~ "1800s",
+                                    Year < 2000 ~ "1900s",
+                                    TRUE ~ "2000s+"
+                                  ))
+p4 <- ggplot(df_global, aes(x = Century, y = GlobalMean_interp)) + geom_boxplot() +
+  labs(title = "Global Mean Temperature by Century (boxplot)")
+print(p4)
+ggsave("boxplot_century.png", p4, width = 6, height = 4)
+
+# 11) Outlier detection (simple)
+outliers <- boxplot.stats(df_global$GlobalMean_interp)$out
+length(outliers)
+# show dates with extreme values
+df_global %>% filter(GlobalMean_interp %in% outliers) %>% select(dt, GlobalMean_interp) %>% print(n=20)
+
+# 12) Summary stats (save to csv)
+summary_stats <- df_global %>%
+  summarize(N_obs = sum(!is.na(GlobalMean_interp)),
+            Mean = mean(GlobalMean_interp, na.rm = TRUE),
+            SD = sd(GlobalMean_interp, na.rm = TRUE),
+            Min = min(GlobalMean_interp, na.rm = TRUE),
+            Max = max(GlobalMean_interp, na.rm = TRUE))
+print(summary_stats)
+write_csv(summary_stats, "summary_stats_global.csv")
+
+# 13) Stationarity test (ADF)
+adf_result <- adf.test(na.omit(df_global$GlobalMean_interp))
+print(adf_result)
+# Save ADF output as text
+capture.output(adf_result, file = "adf_result.txt")
+
+
+# ----------------------------
+# 13a) Stationarity diagnostics
+#    (ADF + KPSS on original and differenced series)
+# ----------------------------
+library(tseries)   # already loaded above but safe to reference
+
+# create a clean numeric vector of the interpolated global series
+global_ts <- na.omit(df_global$GlobalMean_interp)
+
+# --- ADF test on original ----------------------------------------------------
+adf_orig <- tryCatch(adf.test(global_ts), error=function(e) e)
+print("ADF (original):")
+print(adf_orig)
+capture.output(adf_orig, file = "adf_result_original.txt")
+
+# --- KPSS test on original ---------------------------------------------------
+# KPSS null = stationary; careful about p-value interpretation
+kpss_orig <- tryCatch(kpss.test(global_ts, null = "Level"), error=function(e) e)
+print("KPSS (original):")
+print(kpss_orig)
+capture.output(kpss_orig, file = "kpss_result_original.txt")
+
+# --- First differencing (d = 1) ----------------------------------------------
+global_diff <- diff(global_ts, differences = 1)
+
+# remove any NA that may appear after diff
+global_diff <- na.omit(global_diff)
+
+# --- ADF test on differenced series -----------------------------------------
+adf_diff <- tryCatch(adf.test(global_diff), error=function(e) e)
+print("ADF (1st diff):")
+print(adf_diff)
+capture.output(adf_diff, file = "adf_result_diff.txt")
+
+# --- KPSS test on differenced series ----------------------------------------
+kpss_diff <- tryCatch(kpss.test(global_diff, null = "Level"), error=function(e) e)
+print("KPSS (1st diff):")
+print(kpss_diff)
+capture.output(kpss_diff, file = "kpss_result_diff.txt")
+
+# Helpful textual summary saved (easy to paste into report)
+summary_line <- paste0(
+  "ADF original: ", if(inherits(adf_orig,"htest")) round(adf_orig$statistic,4) else "NA",
+  ", p=", if(inherits(adf_orig,"htest")) format.pval(adf_orig$p.value) else "NA",
+  " | KPSS original: ", if(inherits(kpss_orig,"htest")) round(kpss_orig$statistic,4) else "NA",
+  ", p=", if(inherits(kpss_orig,"htest")) format.pval(kpss_orig$p.value) else "NA",
+  " || ADF diff: ", if(inherits(adf_diff,"htest")) round(adf_diff$statistic,4) else "NA",
+  ", p=", if(inherits(adf_diff,"htest")) format.pval(adf_diff$p.value) else "NA",
+  " | KPSS diff: ", if(inherits(kpss_diff,"htest")) round(kpss_diff$statistic,4) else "NA",
+  ", p=", if(inherits(kpss_diff,"htest")) format.pval(kpss_diff$p.value) else "NA"
+)
+cat(summary_line, file = "stationarity_summary.txt", sep = "\n")
+print(summary_line)
+
+# ----------------------------
+# 13b) ACF / PACF diagnostics (original + differenced)
+# ----------------------------
+library(forecast)  # for Acf and Pacf plotting helpers
+
+# ACF and PACF of original
+png("acf_global_original.png", width = 900, height = 600)
+Acf(global_ts, main = "ACF - GlobalMean (original)")
+dev.off()
+
+png("pacf_global_original.png", width = 900, height = 600)
+Pacf(global_ts, main = "PACF - GlobalMean (original)")
+dev.off()
+
+# ACF and PACF of differenced
+png("acf_global_diff.png", width = 900, height = 600)
+Acf(global_diff, main = "ACF - GlobalMean (1st difference)")
+dev.off()
+
+png("pacf_global_diff.png", width = 900, height = 600)
+Pacf(global_diff, main = "PACF - GlobalMean (1st difference)")
+dev.off()
+
+# 13c)
+# ACF/PACF of original
+png("acf_original.png", width=800, height=600)
+Acf(global_ts, main="ACF - GlobalMean (original)")
+dev.off()
+
+png("pacf_original.png", width=800, height=600)
+Pacf(global_ts, main="PACF - GlobalMean (original)")
+dev.off()
+
+# ACF/PACF of differenced
+png("acf_diff.png", width=800, height=600)
+Acf(global_diff, main="ACF - GlobalMean (1st diff)")
+dev.off()
+
+png("pacf_diff.png", width=800, height=600)
+Pacf(global_diff, main="PACF - GlobalMean (1st diff)")
+dev.off()
+
+
+# 14) If you want country-level EDA for the selected country, similar steps:
+if(nrow(df_country) > 0) {
+  df_country <- df_country %>% arrange(dt) %>%
+    mutate(AverageTemperature_interp = na.approx(AverageTemperature, na.rm = FALSE),
+           RollingMean_10yr = rollmean(AverageTemperature_interp, 120, fill = NA, align="right"))
+  p_country <- ggplot(df_country, aes(x = dt)) +
+    geom_line(aes(y = AverageTemperature_interp), alpha=0.6) +
+    geom_line(aes(y = RollingMean_10yr), color="red", linewidth = 1.1, na.rm = TRUE) +
+    labs(title = paste("Temperature for", country_name))
+  print(p_country)
+  ggsave(paste0("country_", country_name, "_plot.png"), p_country, width = 10, height = 4)
+}
+```
